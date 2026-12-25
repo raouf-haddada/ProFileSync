@@ -15,7 +15,7 @@ Encrypted, git-backed sync of your shell config, `/etc` files, scripts, and keys
 | Repo / branch | Contents |
 | --- | --- |
 | tool repo · `main` | `bin/profilesync`, `config/*.example`, `README.md` |
-| backup repo · `backup/<host>-<id>` | that machine's latest encrypted archive (in `data/`) |
+| backup repo · `backup/<host>-<id>` | that machine's latest encrypted archive (in `data/<machine-name>/`) |
 
 The **backup repo can be the same repo** (backups on `backup/*` branches alongside
 `main`) **or a completely separate repo** on any host — set it with
@@ -137,7 +137,12 @@ it defaults to the current clone's `origin`.
    [`config/profilesync.conf.example`](config/profilesync.conf.example).
 5. Installs + enables `profilesync-backup.timer` (`daily` / `hourly` / `weekly`).
 
-The config persists the **backup remote**, **SSH key**, **extra dirs**, the
+Set `--machine-name my-laptop` (or `MACHINE_NAME` in `/etc/profilesync.conf`) to
+give the machine a recognizable name: its backups are stored in
+`data/<machine-name>/` and named after it. It defaults to the hostname; the
+branch name is unaffected.
+
+The config persists the **machine name**, **backup remote**, **SSH key**, **extra dirs**, the
 backup **user**, and the **passphrase** (stored encrypted).
 
 ### How the passphrase is protected
@@ -170,7 +175,7 @@ sudo profilesync uninstall [--purge]              # remove timer (+ conf & repo)
 | `init` | Create user config from templates |
 | `status` | Show resolved paths that would be backed up |
 | `backup [--push] [-m msg]` | Encrypt + commit to this machine's branch |
-| `list` | List local archives in `data/` |
+| `list` | List this machine's local archives |
 | `branches` | List `backup/*` branches on origin |
 | `restore [REF] [--branch n\|--mine\|--remote url] [--pick\|--all] [--dry-run] [--to dir] [--yes]` | Decrypt + restore |
 | `install [--backup-remote URL] [--user N] [--ssh-key P] [--schedule S] [--extra-dir D] [--repo-dir D]` | Set up the autobackup systemd timer (root) |

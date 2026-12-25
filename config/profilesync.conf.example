@@ -3,6 +3,10 @@
 # Keep mode 0600, root-owned. This file may be recreated by hand on a new
 # machine to enable unattended restore.
 
+# Recognizable name for this machine; its backups go to data/<name>/ in the
+# backup repo. Letters, digits, . _ - only. Empty → plain data/.
+MACHINE_NAME="my-laptop"
+
 # Repository that HOLDS the backups (per-machine branches live here). This can
 # be a DIFFERENT repo than the tool's source repo, on any host.
 BACKUP_REMOTE="git@github.com:raouf-haddada/profilesync-backups.git"

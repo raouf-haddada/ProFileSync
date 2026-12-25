@@ -35,6 +35,8 @@
 #                         --repo-dir DIR   service work repo (/var/lib/profilesync/repo)
 #                         --schedule S     daily|hourly|weekly (default: daily)
 #                         --extra-dir DIR  extra path to back up (repeatable)
+#                         --machine-name N recognizable name for this machine;
+#                                          backups go to data/<N>/ (default: hostname)
 #                         --git-name NAME  commit author name for backups
 #                         --git-email ADDR commit author email for backups
 #                         --generate-deploy-key  make a passphrase-less deploy key,
@@ -49,7 +51,7 @@
 #
 # Machine config (/etc/profilesync.conf, sourced if present):
 #   BACKUP_REMOTE, SSH_KEY, REPO_DIR, BACKUP_USER, BRANCH, EXTRA_DIRS,
-#   GIT_NAME, GIT_EMAIL, PASSPHRASE_ENC
+#   MACHINE_NAME, GIT_NAME, GIT_EMAIL, PASSPHRASE_ENC
 #   The passphrase is encrypted with AES-256 keyed on sha256(SSH_KEY file), so
 #   the same SSH key that reaches the backup repo also unlocks the passphrase.
 #   The service decrypts it unattended; restore on another machine with the same
@@ -98,7 +100,19 @@ if [[ -n "${REPO_DIR:-}" ]]; then
 else
   REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 fi
-DATA_DIR="$REPO_ROOT/data"
+# MACHINE_NAME (from the machine config) is a recognizable name for this
+# machine; its backups live in data/<name>/. Unset → plain data/ (older setups).
+valid_machine_name() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && "$1" != latest ]]; }
+DATA_REL="data"
+if [[ -n "${MACHINE_NAME:-}" ]]; then
+  if ! valid_machine_name "$MACHINE_NAME"; then
+    printf '[error] invalid MACHINE_NAME "%s" in %s: use letters, digits, . _ - only\n' \
+      "$MACHINE_NAME" "$CONF_FILE" >&2
+    exit 1
+  fi
+  DATA_REL="data/$MACHINE_NAME"
+fi
+DATA_DIR="$REPO_ROOT/$DATA_REL"
 REPO_CONF="$REPO_ROOT/config/paths.conf"
 REPO_CONF_EXAMPLE="$REPO_ROOT/config/paths.conf.example"
 REPO_EXCLUDES="$REPO_ROOT/config/excludes.conf"
@@ -423,7 +437,7 @@ cmd_backup() {
 
   local ts host outfile workdir
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
-  host="$(hostname -s)"
+  host="${MACHINE_NAME:-$(hostname -s)}"
   # .tar.xz.gpg — xz compresses configs/binaries much better than gzip.
   outfile="$DATA_DIR/profilesync-${host}-${ts}.tar.xz.gpg"
   local base; base="$(basename "$outfile")"
@@ -528,7 +542,7 @@ cmd_backup() {
   log "encrypted archive: $base ($human)"
 
   # Auto-split if over threshold so individual files stay under GitHub's 50MB.
-  local committed_files=("data/$base")
+  local committed_files=("$DATA_REL/$base")
   if (( size > SPLIT_THRESHOLD )); then
     log "splitting into ${SPLIT_CHUNK} chunks (> 50MB single-file limit)"
     split -b "$SPLIT_CHUNK" -d -a 3 -- "$outfile" "${outfile}.part"
@@ -536,7 +550,7 @@ cmd_backup() {
     committed_files=()
     shopt -s nullglob
     for part in "$DATA_DIR/${base}.part"*; do
-      committed_files+=("data/$(basename "$part")")
+      committed_files+=("$DATA_REL/$(basename "$part")")
       printf '  → %s (%s)\n' "$(basename "$part")" "$(du -h "$part" | cut -f1)" >&2
     done
     shopt -u nullglob
@@ -1018,6 +1032,7 @@ cmd_install() {
   local bremote="" ssh_key="" bkuser="${SUDO_USER:-}" repodir="/var/lib/profilesync/repo"
   local schedule="daily" bindst="/usr/local/bin/profilesync"
   local extra=() gen_key=0 gitname="" gitemail=""
+  local mname="${MACHINE_NAME:-$(hostname -s)}"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --backup-remote) bremote="$2"; shift 2 ;;
@@ -1027,6 +1042,7 @@ cmd_install() {
       --repo-dir)      repodir="$2"; shift 2 ;;
       --schedule)      schedule="$2"; shift 2 ;;
       --extra-dir)     extra+=("$2"); shift 2 ;;
+      --machine-name)  mname="$2"; shift 2 ;;
       --git-name)      gitname="$2"; shift 2 ;;
       --git-email)     gitemail="$2"; shift 2 ;;
       --generate-deploy-key) gen_key=1; shift ;;
@@ -1035,6 +1051,8 @@ cmd_install() {
     esac
   done
 
+  valid_machine_name "$mname" \
+    || die "invalid --machine-name '$mname': use letters, digits, . _ - only"
   [[ -n "$bkuser" ]] || die "could not determine backup user — pass --user <name>"
   local bkhome; bkhome="$(getent passwd "$bkuser" | cut -d: -f6)"
   [[ -n "$bkhome" ]] || die "no home dir for user: $bkuser"
@@ -1092,6 +1110,7 @@ cmd_install() {
 
   case "$schedule" in daily|hourly|weekly) ;; *) die "schedule must be daily|hourly|weekly" ;; esac
 
+  log "machine name : $mname (backups in data/$mname/)"
   log "backup user  : $bkuser ($bkhome)"
   log "backup remote: $bremote"
   log "ssh key      : $ssh_key (verified)"
@@ -1128,7 +1147,7 @@ cmd_install() {
     git -C "$repodir" remote set-url origin "$bremote" 2>/dev/null \
       || git -C "$repodir" remote add origin "$bremote"
   fi
-  mkdir -p "$repodir/data"
+  mkdir -p "$repodir/data/$mname"
 
   # Install the binary.
   install -m 0755 "${BASH_SOURCE[0]}" "$bindst"
@@ -1154,6 +1173,10 @@ cmd_install() {
   cat > "$CONF_FILE" <<EOF
 # profilesync machine config — managed by 'profilesync install'
 # Sourced by the tool; KEY="VALUE" shell syntax.
+
+# Recognizable name for this machine; its backups go to data/<name>/ in the
+# backup repo. Letters, digits, . _ - only.
+MACHINE_NAME="$mname"
 
 # Repository that HOLDS the backups (independent of the tool's source repo).
 BACKUP_REMOTE="$bremote"
