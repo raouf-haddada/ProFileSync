@@ -142,6 +142,10 @@ give the machine a recognizable name: its backups are stored in
 `data/<machine-name>/` and named after it. It defaults to the hostname; the
 branch name is unaffected.
 
+If a backup can't be pushed (no internet, VPN down), the service retries every
+15 minutes until it succeeds. Retries push the backup already made that day
+rather than building a new one, so one successful push per day is enough.
+
 Old local archives are pruned after each successful backup: the newest
 `KEEP_LAST` (14) are kept, plus the last one of each of the newest
 `KEEP_MONTHLY` (12) months. Set `KEEP_LAST=0` to disable. This only affects
@@ -179,7 +183,7 @@ sudo profilesync uninstall [--purge]              # remove timer (+ conf & repo)
 | --- | --- |
 | `init` | Create user config from templates |
 | `status` | Show resolved paths that would be backed up |
-| `backup [--push] [-m msg]` | Encrypt + commit to this machine's branch |
+| `backup [--push [--resume]] [-m msg]` | Encrypt + commit to this machine's branch |
 | `list` | List this machine's local archives |
 | `prune [--dry-run]` | Delete old local archives (automatic after a successful backup) |
 | `branches` | List `backup/*` branches on origin |

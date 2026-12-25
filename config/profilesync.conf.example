@@ -41,5 +41,6 @@ GIT_EMAIL=""
 PASSPHRASE_ENC=""
 
 # Extra absolute paths to back up, in addition to the curated paths.conf list.
-# Space- or colon-separated.
+# Space- or colon-separated. To take only some files of a directory, use
+# /abs/dir/**/*.log (such files bypass excludes.conf).
 EXTRA_DIRS="/home/raouf/workspace/env-vars"
