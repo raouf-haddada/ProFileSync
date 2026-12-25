@@ -780,7 +780,9 @@ cmd_restore() {
     [[ "$reply" =~ ^[Yy]$ ]] || die "aborted by user"
   fi
 
-  local xt=(tar -xpf "$tarball" -C "$target" --files-from="$extract_list")
+  # The list names every member, so recursing would extract directory contents
+  # twice and make tar fail with "not found in archive".
+  local xt=(tar -xpf "$tarball" -C "$target" --no-recursion --files-from="$extract_list")
   if (( needs_root )); then
     log "sudo needed to write /etc files"
     sudo "${xt[@]}"
