@@ -169,6 +169,12 @@ read_paths() {
   done < "$conf"
 }
 
+# A "<dir>/**/<pattern>" entry backs up only the files under <dir> whose name
+# matches <pattern> (e.g. $HOME/logs/**/*.log). Such files bypass excludes.conf.
+is_filtered()    { [[ "$1" == /*'/**/'* ]]; }
+filter_dir()     { printf '%s' "${1%%'/**/'*}"; }
+filter_pattern() { printf '%s' "${1#*'/**/'}"; }
+
 # Pick the active excludes file (user > system > repo > repo example > none).
 pick_excludes() {
   if [[ -f "$USER_EXCLUDES" ]]; then printf '%s\n' "$USER_EXCLUDES"
@@ -349,7 +355,11 @@ cmd_status() {
   log "using config: $conf"
   local missing=0 present=0
   while IFS= read -r p; do
-    if [[ -e "$p" ]]; then
+    if is_filtered "$p" && [[ -d "$(filter_dir "$p")" ]]; then
+      printf '  ✓ %s (%s files)\n' "$p" \
+        "$(find "$(filter_dir "$p")" -type f -name "$(filter_pattern "$p")" -printf . | wc -c)"
+      present=$((present+1))
+    elif [[ -e "$p" ]]; then
       printf '  ✓ %s\n' "$p"
       present=$((present+1))
     elif [[ -r "$p" ]] 2>/dev/null; then
@@ -384,10 +394,12 @@ cmd_backup() {
   log "using config: $conf"
 
   # Collect resolved paths, splitting into those needing sudo and those not.
-  local user_paths=() etc_paths=()
+  local user_paths=() etc_paths=() filtered=()
   while IFS= read -r p; do
     [[ -z "$p" ]] && continue
-    if [[ "$p" == /etc/* ]] || [[ "$p" == /etc ]]; then
+    if is_filtered "$p"; then
+      filtered+=("$p")
+    elif [[ "$p" == /etc/* ]] || [[ "$p" == /etc ]]; then
       etc_paths+=("$p")
     else
       user_paths+=("$p")
@@ -438,7 +450,22 @@ cmd_backup() {
     fi
   done
 
-  [[ -s "$listfile" ]] || die "nothing to back up"
+  # Expand filtered entries to individual files (NUL-separated, relative to /).
+  # The manifest records the directory, so restore selects everything under it.
+  local filtered_list="$workdir/filtered.list" fdir
+  : > "$filtered_list"
+  for p in "${filtered[@]}"; do
+    fdir="$(filter_dir "$p")"
+    if [[ ! -d "$fdir" ]]; then
+      warn "skipping (not found): $p"
+      continue
+    fi
+    find "$fdir" -type f -name "$(filter_pattern "$p")" -printf '%p\0' \
+      | sed -z 's|^/*||' >> "$filtered_list"
+    printf '%s\n' "$fdir" >> "$manifest"
+  done
+
+  [[ -s "$listfile" || -s "$filtered_list" ]] || die "nothing to back up"
 
   # Build tar exclude args from excludes.conf (if present).
   local excludes_file; excludes_file="$(pick_excludes)"
@@ -450,31 +477,46 @@ cmd_backup() {
     done < <(read_patterns "$excludes_file")
   fi
 
-  log "archiving $(wc -l < "$listfile") path(s)…"
+  log "archiving $(wc -l < "$listfile") path(s) + $(tr -cd '\0' < "$filtered_list" | wc -c) filtered file(s)…"
 
   # Use sudo if any /etc path is in the list, so tar can read root-owned files.
   local need_sudo=0
-  if grep -q '^etc/' "$listfile"; then need_sudo=1; fi
+  if grep -q '^etc/' "$listfile" || grep -zq '^etc/' "$filtered_list"; then need_sudo=1; fi
 
   local pass
   pass="$(get_passphrase confirm)"
 
-  # tar -cJf  → xz; --compress-algo none keeps GPG from re-compressing.
-  # Two -C clauses: bundle the manifest from $workdir, then files from /.
-  local tar_cmd=(tar --ignore-failed-read -cJf -
-                 "${tar_excludes[@]}"
-                 -C "$workdir" .profilesync/manifest
-                 -C / --files-from="$listfile")
+  local as_root=()
   if (( need_sudo )); then
     log "sudo needed to read /etc files"
-    sudo "${tar_cmd[@]}" \
-      | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 \
-            --compress-algo none -o "$outfile" 3<<<"$pass"
-  else
-    "${tar_cmd[@]}" \
-      | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 \
-            --compress-algo none -o "$outfile" 3<<<"$pass"
+    as_root=(sudo)
   fi
+
+  # Two tar passes, because --exclude applies to a whole tar run: the normal
+  # paths honour excludes.conf, then the filtered files are appended without it.
+  # The plain tar only ever lives in the 0700 workdir.
+  # Two -C clauses: bundle the manifest from $workdir, then files from /.
+  local plain="$workdir/archive.tar" trc=0
+  : > "$plain"
+  "${as_root[@]}" tar --ignore-failed-read -cf "$plain" \
+    "${tar_excludes[@]}" \
+    -C "$workdir" .profilesync/manifest \
+    -C / --files-from="$listfile" || trc=$?
+  # tar exits 1 when a file changed while being read (live logs, history
+  # files); the archive is still valid. 2 and above are real failures.
+  (( trc <= 1 )) || die "tar failed (exit $trc)"
+  if [[ -s "$filtered_list" ]]; then
+    trc=0
+    "${as_root[@]}" tar --ignore-failed-read -rf "$plain" \
+      -C / --null --files-from="$filtered_list" || trc=$?
+    (( trc <= 1 )) || die "tar failed on filtered files (exit $trc)"
+  fi
+
+  # --compress-algo none keeps GPG from re-compressing the xz stream.
+  xz -c < "$plain" \
+    | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 \
+          --compress-algo none -o "$outfile" 3<<<"$pass"
+  rm -f -- "$plain"
 
   # If sudo was used, the file might be owned by root.
   if [[ "$(stat -c '%u' "$outfile")" != "$(id -u)" ]]; then

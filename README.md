@@ -68,7 +68,9 @@ $EDITOR ~/.config/profilesync/paths.conf
 ```
 
 `paths.conf` lists what to back up (dotfiles, `~/.ssh`, scripts, curated `/etc`
-entries, custom dirs). `excludes.conf` lists `tar` globs to skip (caches,
+entries, custom dirs). To back up only some files of a directory, use
+`<dir>/**/<pattern>`, e.g. `$HOME/logs/**/*.log`; those files bypass
+`excludes.conf`. `excludes.conf` lists `tar` globs to skip (caches,
 `node_modules`, blobs, …).
 
 ## Back up (on the source machine)

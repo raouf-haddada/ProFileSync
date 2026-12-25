@@ -3,6 +3,8 @@
 # One path per line. Lines starting with '#' and blank lines are ignored.
 # Environment variables ($HOME, $USER) are expanded.
 # Globs are NOT expanded by the tool — list directories or exact files.
+# Exception: <dir>/**/<pattern> backs up only the matching files under <dir>,
+# at any depth, ignoring excludes.conf. Example: $HOME/logs/**/*.log
 # Missing paths are skipped silently (logged in verbose mode).
 #
 # Copy this file to one of:
