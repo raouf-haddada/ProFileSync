@@ -13,6 +13,8 @@
 #   backup [--push]     Archive (tar+xz), encrypt (GPG AES256), commit to THIS
 #                       machine's backup branch (+ optional push). Auto-splits >45MB.
 #   list                List local archives in data/.
+#   prune [--dry-run]   Delete old local archives (also runs after each
+#                       successful backup). Keeps KEEP_LAST + KEEP_MONTHLY.
 #   branches            List backup/* branches (machines) on origin.
 #   restore [REF]       Decrypt and restore. Sources:
 #                         REF              a file in data/, or 'latest' (default)
@@ -51,7 +53,7 @@
 #
 # Machine config (/etc/profilesync.conf, sourced if present):
 #   BACKUP_REMOTE, SSH_KEY, REPO_DIR, BACKUP_USER, BRANCH, EXTRA_DIRS,
-#   MACHINE_NAME, GIT_NAME, GIT_EMAIL, PASSPHRASE_ENC
+#   MACHINE_NAME, KEEP_LAST, KEEP_MONTHLY, GIT_NAME, GIT_EMAIL, PASSPHRASE_ENC
 #   The passphrase is encrypted with AES-256 keyed on sha256(SSH_KEY file), so
 #   the same SSH key that reaches the backup repo also unlocks the passphrase.
 #   The service decrypts it unattended; restore on another machine with the same
@@ -140,6 +142,11 @@ fi
 if [[ -n "${BRANCH:-}" && -z "${PROFILESYNC_BRANCH:-}" ]]; then
   PROFILESYNC_BRANCH="$BRANCH"
 fi
+
+# Local retention: the newest KEEP_LAST archives, plus the last one of each of
+# the newest KEEP_MONTHLY months. KEEP_LAST=0 disables pruning.
+KEEP_LAST="${KEEP_LAST:-14}"
+KEEP_MONTHLY="${KEEP_MONTHLY:-12}"
 
 # Auto-split threshold (bytes). GitHub warns over 50MB and rejects over 100MB.
 SPLIT_THRESHOLD=$((45 * 1024 * 1024))
@@ -599,6 +606,76 @@ cmd_backup() {
   else
     log "not pushed (use 'backup --push'); branch ref updated locally"
   fi
+
+  # Only reached on success, so archives that never left this machine because
+  # pushes keep failing are not pruned.
+  prune_archives 0
+}
+
+# Delete local archives outside the retention policy. Split sets count as one
+# archive; empty ones never count as kept; the 'latest' target is never deleted.
+prune_archives() {  # dry-run(0|1)
+  local dry="$1" v
+  for v in "$KEEP_LAST" "$KEEP_MONTHLY"; do
+    [[ "$v" =~ ^(0|[1-9][0-9]*)$ ]] \
+      || die "KEEP_LAST and KEEP_MONTHLY must be whole numbers (got '$v'); nothing pruned"
+  done
+  if (( KEEP_LAST == 0 )); then
+    log "pruning disabled (KEEP_LAST=0)"
+    return 0
+  fi
+
+  local f b ts latest="" re='-([0-9]{8}T[0-9]{6}Z)\.tar\.(gz|xz)\.gpg$'
+  [[ -L "$DATA_DIR/latest" ]] && latest="$(readlink "$DATA_DIR/latest")"
+  local -A size=() stamp=()
+  for f in "$DATA_DIR"/profilesync-*.gpg "$DATA_DIR"/profilesync-*.gpg.part*; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    b="$(basename "$f")"; b="${b%.part*}"
+    [[ "$b" =~ $re ]] || continue
+    stamp[$b]="${BASH_REMATCH[1]}"
+    size[$b]=$(( ${size[$b]:-0} + $(stat -c %s "$f") ))
+  done
+
+  # Newest first, so the first archive seen in a month is that month's last.
+  local kept=0 months=0 month prev="" keep freed=0 doomed=()
+  while read -r ts b; do
+    [[ -n "$b" ]] || continue
+    keep=0
+    if (( size[$b] > 0 )); then
+      kept=$((kept+1))
+      if (( kept <= KEEP_LAST )); then keep=1; fi
+      month="${ts:0:6}"
+      if [[ "$month" != "$prev" ]]; then
+        prev="$month"; months=$((months+1))
+        if (( months <= KEEP_MONTHLY )); then keep=1; fi
+      fi
+    fi
+    if (( keep )) || [[ "$b" == "$latest" ]]; then continue; fi
+    doomed+=("$b"); freed=$((freed + size[$b]))
+  done < <(for b in "${!stamp[@]}"; do printf '%s %s\n' "${stamp[$b]}" "$b"; done | sort -r)
+
+  local total=${#stamp[@]} n=${#doomed[@]} human
+  human="$(numfmt --to=iec --suffix=B "$freed" 2>/dev/null || echo "${freed}B")"
+  if (( dry )); then
+    for b in "${doomed[@]}"; do printf '  would delete %s\n' "$b"; done
+    log "dry-run — would prune $n of $total archive(s), $human"
+    return 0
+  fi
+  for b in "${doomed[@]}"; do
+    rm -f -- "$DATA_DIR/$b" "$DATA_DIR/$b".part* || die "could not delete $b"
+  done
+  log "pruned $n old archive(s), $human; $((total - n)) kept"
+}
+
+cmd_prune() {
+  local dry=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run) dry=1; shift ;;
+      *) die "unknown flag: $1" ;;
+    esac
+  done
+  prune_archives "$dry"
 }
 
 cmd_list() {
@@ -1185,6 +1262,11 @@ REPO_DIR="$repodir"
 BACKUP_USER="$bkuser"
 BRANCH=""                       # empty → backup/<host>-<machine-id>
 
+# Local archives to keep: the newest KEEP_LAST, plus the last one of each of the
+# newest KEEP_MONTHLY months. Pruned after each successful backup; 0 = never.
+KEEP_LAST="$KEEP_LAST"
+KEEP_MONTHLY="$KEEP_MONTHLY"
+
 # Commit identity for backups (per-host; e.g. a GitHub noreply, or a GitLab
 # address). Empty → falls back to the user's git config, then profilesync@host.
 GIT_NAME="$gitname"
@@ -1303,6 +1385,7 @@ case "$SUBCMD" in
   status)         cmd_status "$@" ;;
   backup)         cmd_backup "$@" ;;
   list)           cmd_list "$@" ;;
+  prune)           cmd_prune "$@" ;;
   branches)       cmd_branches "$@" ;;
   restore)        cmd_restore "$@" ;;
   install)        cmd_install "$@" ;;

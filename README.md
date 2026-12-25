@@ -142,6 +142,11 @@ give the machine a recognizable name: its backups are stored in
 `data/<machine-name>/` and named after it. It defaults to the hostname; the
 branch name is unaffected.
 
+Old local archives are pruned after each successful backup: the newest
+`KEEP_LAST` (14) are kept, plus the last one of each of the newest
+`KEEP_MONTHLY` (12) months. Set `KEEP_LAST=0` to disable. This only affects
+local files; the backup repo's git history is never rewritten.
+
 The config persists the **machine name**, **backup remote**, **SSH key**, **extra dirs**, the
 backup **user**, and the **passphrase** (stored encrypted).
 
@@ -176,6 +181,7 @@ sudo profilesync uninstall [--purge]              # remove timer (+ conf & repo)
 | `status` | Show resolved paths that would be backed up |
 | `backup [--push] [-m msg]` | Encrypt + commit to this machine's branch |
 | `list` | List this machine's local archives |
+| `prune [--dry-run]` | Delete old local archives (automatic after a successful backup) |
 | `branches` | List `backup/*` branches on origin |
 | `restore [REF] [--branch n\|--mine\|--remote url] [--pick\|--all] [--dry-run] [--to dir] [--yes]` | Decrypt + restore |
 | `install [--backup-remote URL] [--user N] [--ssh-key P] [--schedule S] [--extra-dir D] [--repo-dir D]` | Set up the autobackup systemd timer (root) |

@@ -24,6 +24,12 @@ BACKUP_USER="raouf"
 # Optional branch override. Empty → backup/<hostname>-<machine-id>.
 BRANCH=""
 
+# Local archives to keep: the newest KEEP_LAST, plus the last one of each of the
+# newest KEEP_MONTHLY months. Pruned after each successful backup.
+# KEEP_LAST=0 disables pruning.
+KEEP_LAST="14"
+KEEP_MONTHLY="12"
+
 # Commit identity for backups (set per host, e.g. a GitHub noreply or a GitLab
 # address). Empty → falls back to the user's git config, then profilesync@<host>.
 GIT_NAME="Raouf HADDADA"
