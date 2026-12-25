@@ -119,7 +119,7 @@ BACKUP_REMOTE="${BACKUP_REMOTE:-${GIT_REMOTE:-}}"
 
 # Use the configured SSH key for all git transport.
 if [[ -n "${SSH_KEY:-}" ]]; then
-  export GIT_SSH_COMMAND="ssh -i ${SSH_KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+  export GIT_SSH_COMMAND="ssh -i ${SSH_KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20"
 fi
 
 # Branch override from conf (explicit env still wins).
@@ -243,6 +243,9 @@ commit_to_branch() {
   local f blob mode tree commit
   (
     export GIT_INDEX_FILE="$tmpindex"
+    # git does not fsync loose objects by default, so a crash can leave the
+    # branch pointing at an empty commit and break every later backup.
+    git() { command git -c core.fsync=all "$@"; }
     # Explicit identity so commits work even with no gitconfig (root service).
     # GIT_NAME/GIT_EMAIL (from /etc/profilesync.conf) let backups be authored
     # with the right per-host identity; fall back to a generic value.
@@ -265,6 +268,19 @@ commit_to_branch() {
     git update-ref "refs/heads/$branch" "$commit"
   )
   rm -f "$tmpindex"
+}
+
+# Fail with repair steps if $branch exists but its tip commit/tree is unreadable
+# (e.g. objects truncated by a crash). A missing branch is fine: first backup.
+check_branch_health() {  # branch
+  local ref="refs/heads/$1"
+  git -C "$REPO_ROOT" rev-parse --verify --quiet "$ref" >/dev/null || return 0
+  git -C "$REPO_ROOT" cat-file -e "$ref^{tree}" 2>/dev/null && return 0
+  err "git repo is corrupt: the tip of $1 is unreadable in $REPO_ROOT"
+  err "the new archive is kept in $DATA_DIR, but was NOT committed or pushed"
+  err "to repair: move $REPO_ROOT/.git aside, then run 'git init' there and"
+  err "'git remote add origin <backup remote>', and back up again"
+  exit 1
 }
 
 # --- Passphrase-at-rest crypto (keyed on the repo SSH private key) --------
@@ -495,16 +511,30 @@ cmd_backup() {
   local has_remote=0
   git -C "$REPO_ROOT" remote get-url origin >/dev/null 2>&1 && has_remote=1
 
+  check_branch_health "$branch"
+
   # Chain on the remote tip if reachable, so the new commit fast-forwards.
+  # ls-remote --exit-code: 0 = branch exists, 2 = no such branch yet (first
+  # backup), anything else = remote unreachable or access denied.
+  local remote_ok=1 rc=0
   if (( push )) && (( has_remote )); then
-    git -C "$REPO_ROOT" fetch -q origin "+refs/heads/$branch:refs/heads/$branch" 2>/dev/null || true
+    git -C "$REPO_ROOT" ls-remote --exit-code origin "refs/heads/$branch" >/dev/null || rc=$?
+    if (( rc == 0 )); then
+      git -C "$REPO_ROOT" -c core.fsync=all fetch -q origin "+refs/heads/$branch:refs/heads/$branch" \
+        || die "could not fetch $branch from origin; archive kept in $DATA_DIR, not pushed"
+    elif (( rc != 2 )); then
+      remote_ok=0
+      warn "cannot reach origin (git exit $rc); committing locally only"
+    fi
   fi
 
   commit_to_branch "$branch" "$msg" "${committed_files[@]}"
   log "committed to branch: $branch"
 
   if (( push )); then
-    if (( has_remote )); then
+    if (( ! remote_ok )); then
+      die "backup committed locally but NOT pushed: origin is unreachable"
+    elif (( has_remote )); then
       git -C "$REPO_ROOT" push origin "refs/heads/$branch:refs/heads/$branch"
       log "pushed $branch to origin"
     else
