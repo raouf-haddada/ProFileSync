@@ -26,9 +26,16 @@
 #                         --remote <url>   fetch from an arbitrary backup repo
 #                                          (ad-hoc; defaults branch to this machine)
 #                       Flags: --dry-run, --yes, --pick, --all, --to <dir>.
+#                       Existing files are kept unless you add:
+#                         --overwrite  replace them, saving each previous
+#                                      version as <file>.before-restore-<time>
 #                         --pick   interactive checkbox UI (whiptail/dialog)
 #                         --all    skip the picker, restore everything
 #                       Default: --pick when stdin is a TTY and whiptail exists.
+#   wizard              Restore step by step in a local web page: source,
+#                       passphrase, files, destination, review.
+#                         --port N    port to use (default: any free one)
+#                         --no-open   print the link, don't open a browser
 #   help                Show this help.
 #
 # Service (autobackup) — run as root:
@@ -836,7 +843,7 @@ cmd_branches() {
 
 cmd_restore() {
   local ref="latest"
-  local dry=0 yes=0 pick=0 all=0
+  local dry=0 yes=0 pick=0 all=0 overwrite=0
   local target="/"
   local from_branch="" from_remote=""
   while [[ $# -gt 0 ]]; do
@@ -845,6 +852,7 @@ cmd_restore() {
       --yes|-y)    yes=1; shift ;;
       --pick)      pick=1; shift ;;
       --all)       all=1; shift ;;
+      --overwrite) overwrite=1; shift ;;
       --branch)    from_branch="$2"; shift 2 ;;
       --mine)      from_branch="$(machine_branch)"; shift ;;
       --remote)    from_remote="$2"; shift 2 ;;
@@ -931,6 +939,22 @@ cmd_restore() {
   log "will restore $(wc -l < "$selection") path(s), $(wc -l < "$extract_list") file(s):"
   sed 's/^/  /' "$selection" >&2
 
+  # Files (not folders) already at the destination.
+  local existing="$workdir/existing.list" m
+  while IFS= read -r m; do
+    [[ "$m" == */ ]] && continue
+    if [[ -e "${target%/}/$m" || -L "${target%/}/$m" ]]; then printf '%s\n' "$m"; fi
+  done < "$extract_list" | sort -u > "$existing"
+  local suffix; suffix=".before-restore-$(date +%Y%m%d-%H%M%S)"
+  if [[ -s "$existing" ]]; then
+    if (( overwrite )); then
+      warn "$(wc -l < "$existing") existing file(s) will be REPLACED (previous versions saved as *$suffix):"
+    else
+      log "$(wc -l < "$existing") existing file(s) will be kept (use --overwrite to replace):"
+    fi
+    sed "s|^|  ${target%/}/|" "$existing" >&2
+  fi
+
   if (( dry )); then
     log "dry-run — nothing written"
     return
@@ -945,6 +969,12 @@ cmd_restore() {
   # The list names every member, so recursing would extract directory contents
   # twice and make tar fail with "not found in archive".
   local xt=(tar -xpf "$tarball" -C "$target" --no-recursion --files-from="$extract_list")
+  # tar enforces the rule itself, so a file created since the check is safe too.
+  if (( overwrite )); then
+    xt+=(--no-overwrite-dir --backup=simple --suffix="$suffix")
+  else
+    xt+=(--skip-old-files)
+  fi
   if (( needs_root )); then
     log "sudo needed to write /etc files"
     sudo "${xt[@]}"
@@ -952,6 +982,17 @@ cmd_restore() {
     "${xt[@]}"
   fi
   log "restore complete"
+}
+
+# Restore through a local web page (see share/profilesync/wizard.py).
+cmd_wizard() {
+  local app="$SCRIPT_DIR/../share/profilesync/wizard.py"
+  command -v python3 >/dev/null 2>&1 || die "the wizard needs python3 — use 'restore' instead"
+  [[ -f "$app" ]] || die "wizard files not found: $app"
+  PROFILESYNC_WIZARD_REMOTE="$BACKUP_REMOTE" \
+  PROFILESYNC_WIZARD_KEY="${SSH_KEY:-}" \
+  PROFILESYNC_WIZARD_BRANCH="$(machine_branch)" \
+    exec python3 -I "$app" "$@"
 }
 
 # Show a whiptail (fallback: dialog) checklist of entries.
@@ -1258,6 +1299,11 @@ cmd_install() {
   # Install the binary.
   install -m 0755 "${BASH_SOURCE[0]}" "$bindst"
   log "installed binary → $bindst"
+  local wsrc="$SCRIPT_DIR/../share/profilesync" wdst="/usr/local/share/profilesync"
+  if [[ -f "$wsrc/wizard.py" && ! "$wsrc" -ef "$wdst" ]]; then
+    install -d -m 0755 "$wdst"
+    install -m 0644 "$wsrc/wizard.py" "$wsrc/wizard.html" "$wdst/"
+  fi
 
   # Seed system path lists so the service doesn't depend on the backup repo's
   # contents. Prefer the user's existing config, else the tool's examples.
@@ -1422,6 +1468,7 @@ case "$SUBCMD" in
   prune)           cmd_prune "$@" ;;
   branches)       cmd_branches "$@" ;;
   restore)        cmd_restore "$@" ;;
+  wizard)         cmd_wizard "$@" ;;
   install)        cmd_install "$@" ;;
   uninstall)      cmd_uninstall "$@" ;;
   set-passphrase) cmd_set_passphrase "$@" ;;

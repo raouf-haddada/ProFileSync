@@ -14,7 +14,7 @@ Encrypted, git-backed sync of your shell config, `/etc` files, scripts, and keys
 
 | Repo / branch | Contents |
 | --- | --- |
-| tool repo · `main` | `bin/profilesync`, `config/*.example`, `README.md` |
+| tool repo · `main` | `bin/profilesync`, `share/profilesync/` (wizard), `config/*.example`, `README.md` |
 | backup repo · `backup/<host>-<id>` | that machine's latest encrypted archive (in `data/<machine-name>/`) |
 
 The **backup repo can be the same repo** (backups on `backup/*` branches alongside
@@ -85,7 +85,35 @@ and pushes that branch. `main` is untouched. Omit `--push` to keep it local.
 
 Set `PROFILESYNC_PASSPHRASE` to avoid the interactive prompt (e.g. in cron).
 
-## Restore (on any machine)
+## Restore with the wizard
+
+```sh
+./bin/profilesync wizard
+```
+
+This opens a local web page that walks you through the restore: where the backup
+is (Git repository, or a file/folder you browse to on this computer), the passphrase, which
+files or folders to restore, and the destination. A review comes last, before
+anything is written.
+
+- **Existing files are never overwritten by default.** The review lists them;
+  tick the ones to replace, then confirm. Each previous version is kept as
+  `<file>.before-restore-<time>`.
+- The page is served on `127.0.0.1` only and needs the private link printed in the
+  terminal. The decrypted copy is deleted when the wizard closes (or after 30
+  minutes without activity).
+- For system files, `sudo` asks for your password in the terminal, not in the page.
+- Needs `python3` (no extra packages). `--no-open` prints the link without opening
+  a browser; `--port N` fixes the port.
+
+On a fresh machine:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/raouf-haddada/ProFileSync/main/bootstrap.sh \
+  | bash -s -- wizard
+```
+
+## Restore from the command line
 
 ```sh
 git clone git@github.com:raouf-haddada/ProFileSync.git && cd ProFileSync
@@ -104,6 +132,8 @@ git clone git@github.com:raouf-haddada/ProFileSync.git && cd ProFileSync
   (default when run in a terminal). `--all` restores everything.
 - `--dry-run` previews; `--to <dir>` restores under an alternate root instead of `/`.
 - `--yes` skips the confirmation prompt.
+- Existing files are kept. `--overwrite` replaces them and saves each previous
+  version as `<file>.before-restore-<time>`.
 
 Restoring `/etc/*` entries prompts for `sudo` only when needed.
 
@@ -187,7 +217,8 @@ sudo profilesync uninstall [--purge]              # remove timer (+ conf & repo)
 | `list` | List this machine's local archives |
 | `prune [--dry-run]` | Delete old local archives (automatic after a successful backup) |
 | `branches` | List `backup/*` branches on origin |
-| `restore [REF] [--branch n\|--mine\|--remote url] [--pick\|--all] [--dry-run] [--to dir] [--yes]` | Decrypt + restore |
+| `restore [REF] [--branch n\|--mine\|--remote url] [--pick\|--all] [--dry-run] [--to dir] [--overwrite] [--yes]` | Decrypt + restore (keeps existing files unless `--overwrite`) |
+| `wizard [--port N] [--no-open]` | Restore step by step in a local web page |
 | `install [--backup-remote URL] [--user N] [--ssh-key P] [--schedule S] [--extra-dir D] [--repo-dir D]` | Set up the autobackup systemd timer (root) |
 | `uninstall [--purge]` | Remove the timer/units (+ conf & repo with `--purge`) |
 | `set-passphrase` | Re-encrypt the backup passphrase into the conf (root) |
