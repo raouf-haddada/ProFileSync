@@ -63,7 +63,10 @@
 #
 # Machine config (/etc/profilesync.conf, sourced if present):
 #   BACKUP_REMOTE, SSH_KEY, REPO_DIR, BACKUP_USER, BRANCH, EXTRA_DIRS,
-#   MACHINE_NAME, KEEP_LAST, KEEP_MONTHLY, GIT_NAME, GIT_EMAIL, PASSPHRASE_ENC
+#   MACHINE_NAME, KEEP_LAST, KEEP_MONTHLY, GIT_NAME, GIT_EMAIL, PASSPHRASE_ENC,
+#   SYMLINK_MAX_SIZE
+#   A backed-up symlink also brings the file it points to, so the original is
+#   saved too; targets over SYMLINK_MAX_SIZE bytes (default 1 MiB) are skipped.
 #   The passphrase is encrypted with AES-256 keyed on sha256(SSH_KEY file), so
 #   the same SSH key that reaches the backup repo also unlocks the passphrase.
 #   The service decrypts it unattended; restore on another machine with the same
@@ -216,6 +219,37 @@ extra_paths() {
   local IFS=$' \t\n:' entries=()
   read -r -d '' -a entries <<< "${EXTRA_DIRS:-}" || true
   (( ${#entries[@]} == 0 )) || printf '%s\n' "${entries[@]}"
+}
+
+# The files behind the symlinks of a backed-up path, one absolute path per line,
+# so the original is saved along with the link. A listed path that is itself a
+# link brings its target (file or directory); links found inside a listed
+# directory bring only regular files. Targets over SYMLINK_MAX_SIZE are skipped
+# with a warning (a link to a 300 MB binary would bloat every archive).
+SYMLINK_MAX_SIZE="${SYMLINK_MAX_SIZE:-1048576}"
+symlink_targets() {  # path
+  local p="$1" l t size run=()
+  [[ -r "$p" ]] || run=(sudo -n)
+  if "${run[@]}" test -L "$p"; then
+    t="$("${run[@]}" readlink -f -- "$p")" || return 0
+    if "${run[@]}" test -d "$t"; then printf '%s\n' "$t"; return 0; fi
+    set -- "$p"
+  else
+    "${run[@]}" test -d "$p" || return 0
+    set --
+    while IFS= read -r -d '' l; do set -- "$@" "$l"; done \
+      < <("${run[@]}" find "$p" -type l -print0 2>/dev/null)
+  fi
+  for l in "$@"; do
+    t="$("${run[@]}" readlink -f -- "$l")" || continue
+    "${run[@]}" test -f "$t" || continue
+    size="$("${run[@]}" stat -c %s -- "$t")"
+    if (( size > SYMLINK_MAX_SIZE )); then
+      warn "skipping symlink target over $SYMLINK_MAX_SIZE bytes: $l -> $t ($size bytes)"
+      continue
+    fi
+    printf '%s\n' "$t"
+  done
 }
 
 # Pick the active excludes file (user > system > repo > repo example > none).
@@ -404,6 +438,7 @@ cmd_status() {
       present=$((present+1))
     elif [[ -e "$p" ]]; then
       printf '  ✓ %s\n' "$p"
+      symlink_targets "$p" | awk '!seen[$0]++ { print "      ↳ " $0 }'
       present=$((present+1))
     elif [[ -r "$p" ]] 2>/dev/null; then
       printf '  ✓ %s\n' "$p"
@@ -504,6 +539,26 @@ cmd_backup() {
     else
       warn "skipping (not found): $p"
     fi
+  done
+
+  # Add the files behind symlinks (see symlink_targets), unless a listed
+  # directory already holds them or they are listed already.
+  local t q covered
+  local -A seen=()
+  while IFS= read -r q; do seen["$q"]=1; done < "$manifest"
+  for p in "${user_paths[@]}" "${etc_paths[@]}"; do
+    while IFS= read -r t; do
+      [[ -n "$t" && -z "${seen[$t]:-}" ]] || continue
+      covered=0
+      for q in "${user_paths[@]}" "${etc_paths[@]}"; do
+        [[ "$t" == "$q"/* && ! -L "$q" ]] && { covered=1; break; }
+      done
+      (( covered )) && continue
+      seen["$t"]=1
+      printf '%s\n' "${t#/}" >> "$listfile"
+      printf '%s\n' "$t" >> "$manifest"
+      log "symlink target: $t"
+    done < <(symlink_targets "$p")
   done
 
   # Expand filtered entries to individual files (NUL-separated, relative to /).

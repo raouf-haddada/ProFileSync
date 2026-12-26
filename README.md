@@ -85,6 +85,14 @@ and pushes that branch. `main` is untouched. Omit `--push` to keep it local.
 
 Set `PROFILESYNC_PASSPHRASE` to avoid the interactive prompt (e.g. in cron).
 
+**Symlinks:** a backed-up symlink also brings the file it points to, so the
+original is saved too (a link in `~/.local/bin` saves the script it points to).
+A listed path that is itself a link brings its target, file or directory; links
+inside a listed directory bring only regular files. Targets larger than
+`SYMLINK_MAX_SIZE` bytes (machine config, default 1 MiB) are skipped with a
+warning, so a link to a large binary does not bloat every archive. `status`
+shows the targets under their path with `↳`.
+
 ## Restore with the wizard
 
 ```sh
